@@ -1,0 +1,9 @@
+# Preserve the exact bytes of the starter files that supply the grading contract.
+support/tools.py -text
+support/__init__.py -text
+data/generate.py -text
+llm.py -text
+conftest.py -text
+tests/test_sample.py -text
+tests/test_my_conversations.py -text
+evaluation/*.json -text
