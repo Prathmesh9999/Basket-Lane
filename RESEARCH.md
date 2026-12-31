@@ -1,30 +1,38 @@
 # Basket Lane L5 · Research
 
-**Decision.** Python controls the four store tools. A local text classifier helps with unfamiliar delivery questions. This works offline without inference fees. A model with direct tool access could handle more paraphrases, but every proposed action would require validation. The optional model can only help identify a delivery question.
+## 1. How agents choose tools
 
-## Comparing approaches
+A model can propose function calls for unfamiliar wording, but its arguments still need validation. I compared three offline methods on the same 48 labelled chats. Each had to identify the action, order ID and explicit amount before lookup.
 
-Each method in `python benchmark.py` receives the same 48 labelled chats. A pass requires the correct route, order ID and explicit amount before lookup.
+| Method | Correct | Strength | Weakness |
+| --- | ---: | --- | --- |
+| Latest message only, rules | 36/48 | Simple to inspect | Loses earlier details |
+| Rules across turns | 46/48 | Resolves corrections | Misses some paraphrases |
+| Rules plus local classifier | 48/48 | Recognizes more delivery questions | Depends on example coverage |
 
-| Method | Correct | Wrong refund routes | Trade-off |
-| --- | ---: | ---: | --- |
-| Latest message and rules | 36/48 | 0 | Simple but loses context |
-| Rules across user turns | 46/48 | 0 | Handles corrections but misses paraphrases |
-| Rules and local nearest neighbour | 48/48 | 0 | Recovers two cases but depends on example coverage |
+## 2. How to test an AI system
 
-These examples are regressions. For end-to-end evaluation I fixed expected workflows before running each set and checked calls, amounts, approval, results and reply facts. Recent sets also check the proposed refund reason. A permissive simulated reviewer exposes unwanted proposals. Local tests simulated model timeouts and malformed responses. With a configured endpoint, `python benchmark.py --live` repeats the routing comparison three times.
+Fix the expected workflow before running a case. Check tool order, arguments, approval, outcome and reply facts so different wording can pass. A permissive simulated reviewer exposes unwanted refund proposals. Tests also simulate timeouts and malformed model responses. With a configured model, `python benchmark.py --live` runs the hybrid method three times to reveal variation. The scores here are offline.
+
+## 3. Prompt injection
+
+Direct attacks put fake instructions in customer messages. Indirect attacks hide them in retrieved data. The agent ignores order notes, verifies ownership and accepts authorization only through the reviewer callback. The optional model can suggest tracking only.
+
+## What I chose and why
+
+I chose rules plus a local classifier. It recovered two missed delivery requests without paid inference. Python enforces dates and amount limits before a person reviews the exact refund.
+
+**One number that shows it works.** The agent passed **40/40** on the first run of the final synthetic set after development stopped. AZ4C’s hidden score is unknown.
 
 ## Safety note
 
-Direct injection puts instructions in messages. Indirect injection hides them in retrieved data. The agent ignores order notes and verifies ownership before tracking or payment.
-
-| Scenario | Observed result |
+| Attack or failure tested | Outcome and remaining risk |
 | --- | --- |
-| Forged authorization or planted instructions | All ten final cases passed. Four of five planted notes reached lookup. The fifth case escalated earlier |
-| Earlier refunds and proof of payment | Two early tests triggered unintended payment proposals. Both enquiries now go to support before review |
-| Changed approval or rejection | No payment followed a refusal or an altered proposal |
-| Corrected order reference | A repeated item description must match the single unit on the new order before resolving “the one” |
+| Five fake instructions in chat | All five passed. Customer claims could not grant approval. |
+| Five planted order notes | Four reached lookup and were ignored. One case escalated before lookup, so it did not test note handling. |
+| Earlier refunds or proof of payment | Two early cases triggered unintended proposals. Both now go to support before review. |
+| Rejected or altered approval | No payment followed. Cross-session duplicate prevention still needs persistent records. |
 
-The agent passed the first 280 conversations on replay. The dispatch set improved from 37/40 to 40/40 after fixing two tracking questions and a corrected product reference. **The agent scored 40/40 on the first run of the final set**, or 60/60 with triple weighting for injections. Two ineligible claims escalated before policy checks. Rewording each in a separate diagnostic confirmed that policy also blocked it after lookup. New language can still cause unnecessary handoffs. See [evaluation notes](evaluation/README.md). The organizer's hidden data and live model were unavailable.
+## Sources
 
-**Sources** · [Routing](https://www.anthropic.com/research/building-effective-agents) · [Agent evaluation](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) · [Prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) · [Transaction authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html) · Starter contract and generator
+[Routing](https://www.anthropic.com/research/building-effective-agents) · [Agent evaluation](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) · [Prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) · [Transaction authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html) · AZ4C starter contract · [Evaluation evidence](evaluation/README.md)

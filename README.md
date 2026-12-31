@@ -44,15 +44,105 @@ $invite = Read-Host "Invitation email"
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-read -r -p "Invitation email: " invite
+printf "Invitation email: "
+read -r invite
 python data/generate.py --me "$invite"
 python -m pytest -q
 python demo.py
 ```
 
-The original generator echoes its input, so keep that step out of a screen recording. For interactive use with generated data, pass a **fictional order owner's** email from the generated store to `python demo.py --interactive --customer fictional.owner@example.com`. The invitation email is only a seed.
+The generator prints the invitation email. Run it before recording. Leave `data/orders.json` and `data/policy.json` unchanged and out of Git.
 
-## How the agent decides
+## Try your generated store
+
+The invitation email seeds the store. The demo signs in with a fictional buyer’s `customer_email`. The order ID belongs in the **customer message**. The examples above use the built-in store and their IDs will usually differ from yours.
+
+### Select an order in PowerShell
+
+Run this once after generating the data. It selects a moving parcel and a delivered order whose full price fits the store’s refund policy. It uses the store date, so the result does not depend on your laptop clock.
+
+```powershell
+$orders = Get-Content .\data\orders.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$policy = Get-Content .\data\policy.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$today = [datetime]::ParseExact($policy.today, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
+$parcel = $orders | Where-Object {
+    $_.status -in @('shipped', 'out_for_delivery')
+} | Select-Object -First 1
+$refund = $orders | Where-Object {
+    $_.status -eq 'delivered' -and $_.delivered_date -and
+    $_.amount_paid -gt 0 -and $_.amount_paid -le $policy.manager_limit -and
+    ($today - [datetime]$_.delivered_date).Days -ge 0 -and
+    ($today - [datetime]$_.delivered_date).Days -le $policy.refund_days
+} | Select-Object -First 1
+```
+
+**Tracking.** Run this block at the PowerShell prompt. It sends the question and exits automatically. Look for `lookup_order` followed by `track_delivery`.
+
+```powershell
+if ($parcel) {
+    "Mera order $($parcel.order_id) kaha hai?", "quit" |
+        .\.venv\Scripts\python.exe demo.py --interactive --customer $parcel.customer_email
+} else {
+    Write-Host "No moving parcel found. Use the built-in tour."
+}
+```
+
+**Refund.** Run this block in the same PowerShell window. It prints the request to type and the expected amount before starting the chatbot.
+
+```powershell
+if ($refund) {
+    Write-Host "Please refund order $($refund.order_id)"
+    Write-Host "Expected amount in INR" $refund.amount_paid
+    .\.venv\Scripts\python.exe demo.py --interactive --customer $refund.customer_email
+} else {
+    Write-Host "No eligible full refund found. Use the built-in tour."
+}
+```
+
+| Prompt | Your input | What to check |
+| --- | --- | --- |
+| PowerShell | Run commands here | The demo starts with the buyer’s email |
+| `Customer >` | Type only the printed refund sentence | The reviewer prompt shows the matching ID and amount |
+| Reviewer | Type `NO` first | No `request_refund` call |
+| `Customer >` | Type `quit` | You return to PowerShell |
+
+Run the refund block again in a fresh session. Type the same request and enter `YES` only if the proposal matches. Expect `lookup_order`, `approve` and one `request_refund`. Approval is a separate callback. All payments are simulated.
+
+On macOS or Linux, select a record in `data/orders.json`, set `buyer` to its fictional customer email and run `python demo.py --interactive --customer "$buyer"`. Use that record’s ID in your question.
+
+## Implementation process
+
+1. **Define the safety rules.** Start with the starter’s four tools and require a verified owner and explicit approval for every refund.
+2. **Compare routing methods.** Run the same 48 chats through three approaches. The [research note](RESEARCH.md) explains why the local classifier supplements multi-turn rules.
+3. **Reconstruct the request.** Read customer turns together, resolve corrections and distinguish a new refund from a question about an earlier payment.
+4. **Validate and act.** Look up the order, verify the owner and apply the store policy. Keep the reviewer’s decision separate from customer text.
+5. **Test failures and replay.** Check replies and tool calls. A missed delivery question needs a language fix. An unintended refund proposal needs a safety regression test. The [evaluation guide](evaluation/README.md) records first runs and replays.
+
+### Architecture
+
+```mermaid
+flowchart TD
+    A[Customer turns] --> B[Rules and local classifier]
+    B --> C{Clear supported request?}
+    C -->|No| H[handoff_to_human]
+    C -->|Yes| D[lookup_order]
+    D --> E{ID and owner verified?}
+    E -->|No| H
+    E -->|Tracking| F[track_delivery]
+    E -->|Refund| G{Eligible and no prior attempt?}
+    G -->|No| H
+    G -->|Yes| I{Human review}
+    I -->|Declined| J[Stop without payment]
+    I -->|Unverified| H
+    I -->|Exact approval| K[request_refund]
+    K -->|Uncertain| H
+    K -->|Confirmed| L[Confirm refund]
+```
+
+The diagram shows the default path. An uncertain store operation goes to a person without an automatic retry. The optional model can help interpret a delivery question before lookup.
+
+### Implementation details
+
 
 The entry point is `support.agent.handle(conversation, tools, approve)`. It returns `{"reply": "..."}`. The original tools, data generator, model client, sample tests and package layout are preserved.
 
@@ -71,13 +161,16 @@ The entry point is `support.agent.handle(conversation, tools, approve)`. It retu
 4. A refund requires delivered status and a delivery age from zero through `refund_days`, measured against `policy["today"]`. The requested amount must be positive and within both the paid amount and manager limit. An unqualified new refund request defaults to the full payment. A partial request without an amount stays unresolved. A later user turn can provide the amount. When a customer gives both a price and a claim, the price must match the store and the claim must be explicit. The manager limit applies to the requested amount.
 5. Only literal `True` from the supplied `approve` callback for an unchanged proposal allows one `request_refund(order_id, amount, reason)`. Rejection stops the workflow. An uncertain result is handed off without retry. An earlier refund attempt in the same tool log triggers manual review.
 
-The agent recognizes shipment progress even when the order reference comes later. It also recognizes questions about products leaving a shipping facility. A description such as “two straps are torn” carries an item count. The agent separates that count only with an explicit, currency-denominated refund request and rejects competing amounts or per-item rates.
+For example, “two straps are torn” describes a quantity. The agent separates it from a clear currency amount and rejects competing amounts or per-item rates. A corrected order must pass ownership checks again. Approval never transfers to a different order. Questions about past payments go to support because there is no refund-history tool.
 
-A question about an earlier transfer or a request for a receipt needs human support because there is no refund-history tool. When an active refund still needs an ID, a short reply quoting just the ID and its source can supply it. Extra instructions still go through the safety checks. A partial request stays unresolved until the customer gives a clear amount. A price tag, per-unit rate or assistant-suggested figure cannot substitute for that amount.
+## Cost and reliability
 
-The review proposal uses a neutral reason by default. A reported defect or fulfilment problem can provide a more specific reason. Correcting a number does not by itself establish that the product was wrong.
-
-The agent recognizes dispatch questions in romanized Hindi when the message also identifies a shipping context. It separates a clear product complaint from a later affirmative refund request while retaining checks across the message for payment history, withdrawals, approval claims and escalation. In an order correction that repeats the product as “the one”, the description must agree with the original complaint and identify the only unit on the verified order. No amount or approval carries over from another order.
+| Decision | Benefit | Remaining cost or limitation |
+| --- | --- | --- |
+| Local rules and character matching | ₹0 in model API fees for the default path. No GPU, external database or runtime network connection required. | Setup needs Python and test dependencies. Hardware and maintenance still cost money. |
+| Human review before payment | A customer message cannot authorize a refund. | Every eligible refund needs staff time. Ambiguous requests can add support work. |
+| Check the tool log before payment | Prevents a repeat attempt for that order within the same log. | A new session resets the log. Production would need persistent duplicate prevention. |
+| Optional model for delivery questions | Can help with unfamiliar wording. | Provider fees, latency and data handling depend on the endpoint. No live cost or accuracy measurement is claimed. |
 
 ## Optional model
 
@@ -103,9 +196,9 @@ To return to offline operation, unset either setting. An unresolved short delive
 | `python -m evaluation dispatch` | Replay 40 cases covering shipping questions, corrections and refund requests |
 | `python -m evaluation final` | Replay the 40 conversations written after the agent was frozen |
 
-**1,470 pytest cases passed** on Python 3.12.16 with pytest 9.2.0 and Hypothesis 6.179.0. This includes 1,321 retained tests and 149 new checks. Two runners share the 323 JSON fixtures, and pytest includes the 48 routing examples. The 100-store sweep passed 128,000 workflows across 16 combinations of refund window and manager limit.
+**1,470 pytest cases passed** on Python 3.12.16 with pytest 9.2.0 and Hypothesis 6.179.0. Two runners share the 323 JSON fixtures, and pytest includes the 48 routing examples. The 100-store sweep passed 128,000 workflows across 16 combinations of refund window and manager limit.
 
-The agent passed **360/360 conversations on replay**. The final 40 passed on the first run, scoring 60/60 weighted. The first eight sets informed development. All nine now run in CI. Append `--json` to an evaluation command to inspect replies, tool arguments and outcomes. See the [evaluation guide](evaluation/README.md) for all nine commands, first-run scores and scoring limits. Local tests use synthetic stores, simulated approvals and no live model. The organizer's hidden score is unknown.
+The agent passed **360/360 conversations on replay**. The final 40 passed on the first run, scoring 60/60 weighted. The first eight sets informed development. The CI workflow includes all nine sets. Append `--json` to an evaluation command to inspect replies, tool arguments and outcomes. See the [evaluation guide](evaluation/README.md) for all nine commands, first-run scores and scoring limits. Local tests use synthetic stores, simulated approvals and no live model. The organizer's hidden score is unknown.
 
 ## Trade-offs and improvements
 
