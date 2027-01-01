@@ -206,6 +206,9 @@ The hardest problem was deciding which words refer to products, payments and ear
 
 The final set had no extra handoffs. Some required handoffs happened early because unrelated words looked like payment history. I would next measure unnecessary handoffs on independently collected English and Hinglish messages, including unfamiliar spelling and punctuation. Production payments would also need persistent duplicate prevention and authenticated reviewer records across sessions. The starter supplies a per-conversation call log.
 
-## AI assistance
+### AI Usage Disclosure
 
-ChatGPT and Codex helped research the design, implement the agent and offline classifier, write fixtures and automated tests, run local evaluations, debug failures and prepare the documentation. The challenge supplies the tool implementation, model client, generator and sample tests. The optional LLM path was tested with simulated responses. No live model score is claimed.
+ChatGPT was used for assistance with solution design,implementation,debugging, test generation, evaluation,documentation and presentation preparation.
+
+AI-assisted scripting and text-to-speech narration were also usedfor the demonstration video. The screen recording shows the project running locally against my generated training store.
+The reported evaluation results are from local testing and do not represent AZ4C's official hidden-test results.
